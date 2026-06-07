@@ -1,74 +1,80 @@
-# AG-UI / A2UI Architecture Flow
+# 🏗️ Architecture: CopilotKit Agentic UI (A2UI) Prototype
 
-This diagram illustrates how the Agentic UI catalog, the backend streaming server, the Gemini LLM, and the frontend rendering engine—now with real-time Zod schema validation—connect together.
+This document outlines the architectural flow, component relationships, and technical design decisions for the AntiGravity Retail Assistant, built using the **CopilotKit** Agentic UI framework.
+
+## 1. The Core Ecosystem
+
+The application is structured into three tightly coupled layers that facilitate real-time AI tool-calling and UI rendering:
+
+### A. The Shared Schemas (`shared/schemas.ts`) - The Source of Truth
+We use **Zod** as the single source of truth for our UI component structures.
+- It guarantees that the React Components receive the exact props they expect (e.g. `ProductCarouselProps`).
+- It acts as the final validation gatekeeper against LLM hallucinations.
+
+### B. The Backend Transport (`backend/server.js`)
+Instead of manually mapping LLM JSON to Server-Sent Events (SSE), we use CopilotKit's robust backend abstractions.
+- **`CopilotRuntime`**: Manages the underlying streaming protocol and synchronizes tool schemas from the frontend to the backend automatically over the `/api/copilotkit` endpoint.
+- **`GoogleGenerativeAIAdapter`**: Connects the runtime specifically to the Gemini API (`gemini-1.5-flash`), taking our API keys and mapping Gemini's native function-calling to CopilotKit's standard.
+
+### C. The Frontend A2UI Registry (`frontend/src/components/ECommerceCopilot.tsx`)
+The frontend is wrapped in the `<CopilotKit>` provider and uses `<CopilotChat />` for the UI.
+- We use the **`useCopilotAction`** hook to dynamically register our React components (like `ProductCarousel` and `DiscountBanner`) as LLM tools.
+- **Parameter Strategy:** The LLM is provided with optional parameters (e.g., `productsJson` or `promoCode`). We intentionally make them optional to prevent the LLM's alignment training from stalling and asking clarifying questions.
+- **The Render Callback:** When the LLM decides to call a tool, CopilotKit pauses the chat stream and executes the `render` callback. Inside this callback, we:
+  1. Catch the LLM payload (`args`).
+  2. Inject robust fallback mock data if the LLM omitted details.
+  3. Validate the payload against our strict Zod schema using `.safeParse()`.
+  4. Return the interactive Material UI component directly into the chat stream!
+
+---
+
+## 2. Real-Time Data Flow (Sequence Diagram)
+
+This diagram illustrates how a user prompt travels from the React frontend, through the CopilotKit backend adapter to Gemini, and eventually streams back as a rendered React component.
 
 ```mermaid
+%%{init: { 'themeVariables': { 'fontSize': '22px', 'actorFontSize': '22px', 'messageFontSize': '20px', 'fontFamily': 'sans-serif' } } }%%
 sequenceDiagram
     autonumber
     
-    actor User as User (Browser)
-    participant App as Frontend (React App.tsx)
-    participant Registry as AgenticRegistry.tsx
-    participant Schema as Shared Zod Schemas
-    participant Server as Backend (Express server.js)
-    participant Gemini as Gemini AI API
+    actor User
+    participant Chat as CopilotChat
+    participant Hook as useCopilotAction
+    participant Server as Backend (CopilotRuntime)
+    participant Gemini as Gemini 1.5 Flash
 
-    %% 1. Initialization
-    rect rgb(20, 40, 60)
-        Note over App, Schema: 1. System Boot & Initialization
-        Server->>Schema: Imports Component Tool Declarations (OpenAPI)
-        Registry->>Schema: Imports Component Zod Schemas
-        Note right of Server: Server initializes with:<br/>1. SystemPrompt<br/>2. Tools Array
-    end
+    %% 1. Request Phase
+    User->>Chat: "Show me discounts on products"
+    Note right of Chat: Sends chat history + registered<br/>tool schemas to backend
+    Chat->>Server: POST /api/copilotkit
+    Server->>Gemini: Stream Request (with Tool Defs)
 
-    %% 2. User Interaction
-    rect rgb(20, 60, 40)
-        Note over User, Gemini: 2. Request Phase
-        User->>App: Types: "Show me running shoes"
-        App->>Server: POST /api/chat (Message History)
-        Server->>Gemini: generateContentStream()
+    %% 2. Generation Phase
+    Gemini-->>Server: Stream Function Call: `discountBanner`
+    Server-->>Chat: Forward Tool Call Event
+    
+    %% 3. Validation & Rendering
+    Chat->>Hook: Trigger `render({ args })` callback
+    Note over Hook: 1. Inject missing mock data<br/>2. Zod Schema Validation
+    
+    alt Valid Zod Parse
+        Hook-->>Chat: Return <DiscountBanner />
+    else Parse Failed
+        Hook-->>Chat: Return <ErrorBox />
     end
-
-    %% 3. AI Generation & Transport (AG-UI)
-    rect rgb(60, 40, 20)
-        Note over Gemini, App: 3. Streaming Transport (AG-UI Layer)
-        Gemini-->>Server: Streams chunk: functionCall (ui_product_carousel)
-        Note right of Server: Translates raw response<br/>to AG-UI Protocol
-        Server-->>App: SSE Event: { type: "TOOL_CALL", toolName: "...", args: {...} }
-    end
-
-    %% 4. Client-side Validation & Rendering (A2UI)
-    rect rgb(60, 20, 60)
-        Note over App, Registry: 4. Dynamic Rendering & Safety (A2UI Layer)
-        App->>App: Intercepts TOOL_CALL event
-        App->>Registry: Passes toolName & raw JSON args
-        Registry->>Schema: Runs schema.safeParse(args)
-        
-        alt Valid Payload
-            Schema-->>Registry: Success! (Typed Payload)
-            Registry-->>App: Returns <ProductCarousel {...args} />
-        else AI Hallucination / Bad Data
-            Schema-->>Registry: Error! (Zod Validation Error)
-            Registry-->>App: Returns <ErrorWarningUI />
-        end
-        
-        App->>User: Mounts resulting Component inline in chat
-    end
+    
+    Chat->>User: Display Component Inline
 ```
 
-## Core Ecosystem Connections Explained
+---
 
-1. **The Shared Schemas (`shared/schemas.ts`) - The Single Source of Truth:**  
-   This file acts as the dictionary connecting the frontend and backend.
-   * **Backend Connection:** The backend exports the `toolDeclarations` from this file to teach the LLM exactly what UI tools exist and what properties they require.
-   * **Frontend Connection:** The frontend imports the Zod schemas from this same file to strictly validate the data returning from the LLM.
+## 3. Key Technical Decisions & Learnings
 
-2. **The Server & Prompt (`backend/server.js`):**  
-   The server ties the conversational state together. It holds the `SystemPrompt` (acting as the persona), loads the schemas, and sends them to Gemini.
+### 1. Moving from Manual AG-UI to CopilotKit
+Writing raw SSE streams and parsing chunked JSON manually is highly error-prone and scales poorly. CopilotKit (`CopilotRuntime` and `<CopilotChat>`) handles chunk aggregation, scroll anchoring, state management, and transport protocol standards out-of-the-box, allowing us to focus purely on the A2UI components.
 
-3. **AG-UI Transport Layer (`backend` ↔ `frontend`):**  
-   The server standardizes whatever Gemini returns into the **AG-UI Protocol**. This means the frontend React app doesn't need to know anything about Gemini SDKs; it just blindly listens for standard `TEXT_MESSAGE_CONTENT` and `TOOL_CALL` events over an SSE stream.
+### 2. Aggressive CSS Overrides for Theme Consistency
+CopilotKit imposes its own light/dark mode CSS hierarchy. To integrate it seamlessly into our Material UI dark theme, we used CSS specificity (`[data-copilotkit]`) and `!important` tags to aggressively force CopilotKit's internal CSS variables to match our `#1e1e1e` backgrounds.
 
-4. **A2UI Rendering Engine (`AgenticRegistry.tsx`):**  
-   When the AG-UI transport emits a `TOOL_CALL`, the frontend `App.tsx` routes it to the Registry. 
-   * **The Safety Layer:** The Registry grabs the Zod schema for that specific tool, checks if the AI hallucinated any bad types (like passing a string instead of a number), and if it passes, injects the real Material UI Component into the chat feed. If it fails, it safely catches it and renders a warning UI instead of crashing React.
+### 3. Bypassing LLM Stalling (The "Optional" Parameter Hack)
+When tool parameters (like `discountPercent`) were strictly typed as `required: true`, the Gemini model refused to hallucinate them. It stalled the tool call and asked the user: *"What percentage discount are you looking for?"*. By making the parameters optional in the CopilotKit configuration and injecting mock data directly inside the `render` function, we forced the LLM to trigger the tool immediately without asking questions.
