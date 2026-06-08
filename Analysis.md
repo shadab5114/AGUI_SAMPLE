@@ -240,3 +240,120 @@ LLMs excel when given explicit constraints. Along with the Zod schema, your MCP 
   ]
 }
 ```
+
+## Part 3: The Role of catalog.json
+
+To tie everything together, we need to look at `catalog.json`. If you are using the A2UI protocol, `catalog.json` is the most important file in your entire architecture.
+
+To bring back our furniture analogy one last time:
+
+- **AG-UI**: The delivery truck moving the furniture.
+- **Zod**: The quality inspector checking the measurements.
+- **MCP**: The librarian handing out instructions on demand.
+- **catalog.json**: The Master IKEA Catalog. It is the official, published book that lists every single piece of furniture available, exactly what parts it requires, and how it fits together.
+
+Here is the exact role of `catalog.json` in the A2UI ecosystem and how it connects to the tools we just discussed.
+
+### 1. What is catalog.json?
+
+In the A2UI specification, a catalog is a strictly formatted JSON Schema document. It acts as the universal contract between the AI agent and your frontend.
+
+It lists every component the agent is allowed to use (e.g., `Text`, `Column`, `Button`, `ui_badge`, `ui_carousel`), the properties each component accepts, and the data types for those properties.
+
+### 2. How does it relate to Zod?
+
+You might be wondering: *"If catalog.json defines the rules, why did we spend all that time talking about Zod?"*
+
+**Zod is for developers; catalog.json is for systems.**
+Writing pure JSON Schema by hand is miserable and error-prone. In a modern TypeScript environment, you write your rules using Zod because it gives you autocomplete, type safety, and runtime checks in React.
+
+When you build your application, you use a utility (like `zod-to-json-schema`) to automatically compile your Zod rules into the official `catalog.json` file required by the A2UI protocol.
+
+### 3. The "Two-Phase Validation" Superpower
+
+The primary role of `catalog.json` in A2UI is to enforce **Two-Phase Validation**—a critical security and stability feature for Agentic UIs.
+
+Because the `catalog.json` acts as a single source of truth, it is used on both sides of the network:
+
+- **Agent-Side (Pre-Send)**: Before the backend sends the AI's generated UI over the network, the A2UI framework checks the JSON against `catalog.json`. If the AI hallucinated a property (like `variant="neon-green"`), the server catches it immediately, stops the send, and asks the AI to fix it.
+- **Client-Side (Pre-Render)**: When the AGUI delivery truck arrives at the frontend, the client library checks the payload against its local copy of `catalog.json` (or your local Zod schemas). This ensures that even if a rogue agent tries to send malicious UI components, your React app rejects it before executing it on the user's device.
+
+### 4. How does it fit with MCP?
+
+When we talked about the MCP Server earlier, we said the LLM asks the server for the blueprint of a component.
+
+What the MCP server is actually doing is reading your `catalog.json` file, extracting the definition for just the `ui_carousel` or `ui_badge`, and handing that specific JSON Schema snippet back to the LLM.
+
+---
+
+## The Grand Summary of the Architecture
+
+If you zoom out and look at the entire lifecycle of an Agentic UI request, here is how all these pieces fit together:
+
+1. **The Source of Truth**: Your Design System team writes React components (`@bds/core`) and defines their rules using Zod.
+2. **The Master Catalog**: Those Zod rules are compiled into a standard `catalog.json` file.
+3. **The Discovery (MCP)**: The user asks a question. The LLM calls the MCP Server, which reads the `catalog.json` and tells the LLM exactly how to structure the UI data.
+4. **The Protocol (A2UI)**: The LLM generates a JSON payload that strictly follows the A2UI standard format, ensuring it perfectly matches the `catalog.json` rules.
+5. **The Delivery (AG-UI)**: The server streams that generated UI payload down to the frontend using the AG-UI transport layer.
+6. **The Render (React + Zod)**: The frontend receives the payload, validates it one last time using Zod, and renders the perfect `@bds/core` component on the screen.
+
+---
+
+## Executive Summary
+
+As our engineering organization adopts Agentic User Interfaces (A2UI), AI models require a precise structural understanding of our interface layer to generate layouts dynamically. Because `@bds/core` provides the absolute totality of our UI building blocks—from atomic primitives (`Button`, `RadioButton`, `Toggle`) to complex composite components (`Table`, `Carousel`, `PriceLockup`, `TitleLockup`)—fragmented, application-level mapping of these components is a major risk.
+
+The `@bds` team proposes full, centralized ownership of the master `catalog.json` and its associated Zod runtime validation layers. This ensures a single source of truth across all AI-driven application surfaces.
+
+### 1. WHAT: What We Will Provide
+
+The `@bds` team will ship a comprehensive, machine-readable Generative UI Blueprint that covers the entire matrix of our design system primitives and patterns:
+
+- **Atomic Primitives**: Strictly typed JSON/Zod schemas for base inputs (`Button`, `Text`, `RadioButton`, `Toggle`).
+- **Composite Components & Layouts**: Rich schemas for complex structures (`Table`, `Carousel`, `Tabs`, `Video`, `TileLet`).
+- **Design Token Patterns**: Structural constraints for specialized lockups (`TitleLockup`, `PriceLockup`, `Notifications`), mapping out exact semantic rules so the LLM understands how headings, subtitles, and currencies relate visually.
+- **Enriched Semantic Descriptions**: Automatic extraction of JSDoc text via `ts-to-zod` into `.describe()` fields, ensuring the LLM knows exactly when to use a `Toggle` vs. a `RadioButton`, or a `TileLet` vs. a full `Table`.
+
+### 2. WHY: Why It Must Be Centralized in the @bds Team
+
+With a component library as expansive as `@bds/core`, decentralized schema management becomes mathematically unsustainable.
+
+#### A. The Compounding Maintenance Nightmare
+If an application team manually maps 30+ `@bds` components into their local AI systems, and our team rolls out an update—such as adding a `badgeCount` prop to `Tabs`, an optional subtitle to `TitleLockup`, or a new currency variant to `PriceLockup`—every single application prompt or schema will break simultaneously. Centralizing the catalog at the library level ensures that schema updates drop instantly alongside the code deployment.
+
+#### B. Prevention of "Interface Visual Layout Hallucination"
+LLMs do not inherently know how components look or group. Left to its own devices, an AI might try to pass raw text inside a complex `PriceLockup` or nest a `Carousel` inside a `Toggle`. By owning the `catalog.json`, we bake the visual hierarchy guidelines into the data schemas. We restrict prop combinations at the validation level, forcing the LLM to write compliant code that perfectly preserves our brand's layout integrity.
+
+#### C. Context Window & Token Cost Optimization
+An app team shouldn't have to bloat their LLM context window by feeding it structural details for every button and text primitive. Because we own the full library, we can programmatically chunk, compress, and optimize these schemas, minimizing the token footprint required for the model to generate a valid interface.
+
+### 3. HOW: Unified Package & On-Demand Service Delivery
+
+To support both compile-time client safety and runtime LLM discovery, we will distribute the catalog through a dual-delivery architecture:
+
+```text
+ [@bds/core] ──(Auto-Build)──► [@bds/agent] (npm package with Zod Schemas)
+                                     │
+                 ┌───────────────────┴───────────────────┐
+                 ▼                                       ▼
+   [Option 1: Compile-Time Client]         [Option 2: Runtime LLM Layer]
+   App teams import Zod schemas            Served via @bds MCP Server
+   into frontend for safe rendering        for on-demand LLM tool discovery
+   via CopilotKit / AGUI layer.            (e.g., list_available_components)
+```
+
+#### Option A: The @bds/agent npm Companion Package
+Every release of `@bds/core` will automatically compile and publish a parallel package: `@bds/agent`.
+
+- **Application Frontend Use**: App teams install `@bds/agent`. They pass our pre-built Zod schemas directly into their runtime rendering engine (like CopilotKit’s `useCopilotAction`).
+- **Result**: Zero code duplication. If they use a `@bds` table or carousel, the validation logic is imported with a single line of code.
+
+#### Option B: The Centralized @bds MCP Server
+For complex workflows, we will host a Model Context Protocol (MCP) server.
+
+- **Application Backend Use**: Instead of hardcoding all components into an application prompt, the LLM requests schemas dynamically on-demand (e.g., calling `get_component_details("PriceLockup")`).
+- **Result**: The LLM gets the absolute latest schema in real-time, completely decoupling feature development from UI component evolution.
+
+### Key Alignment Takeaway for Feature Teams
+
+> "By allowing the @bds team to own and distribute the catalog.json, app development teams get a plug-and-play AI experience. You don't have to write, maintain, or update schemas for a single Button, Table, or PriceLockup. You simply orchestrate the business logic; we guarantee that whatever your agent decides to build will render perfectly, safely, and beautifully according to core brand standards."
